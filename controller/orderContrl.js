@@ -6,6 +6,9 @@ const User = require("../models/User");
 const getSortCriteria = require("../utils/getSortCriteria");
 const ORDERSTATUS_LIST = require("../config/orderStatus_list");
 const { default: toPositiveInt } = require("../helper/toPositiveInt");
+const {
+  default: calculateOrderPrice,
+} = require("../utils/calculateOrderPrice");
 
 const createOrder = async (req, res) => {
   try {
@@ -13,7 +16,6 @@ const createOrder = async (req, res) => {
     const user = req.userId;
     const username = req.user;
     let totalPrice = 0;
-    let groupProduct = {};
     // mapping product's id
     const itemIds = cartItems.map((item) => item.productId);
 
@@ -36,60 +38,13 @@ const createOrder = async (req, res) => {
     // create parent order
     const parentOrder = await Order.create({ user });
 
-    const vendorEmailData = {};
+    const { finalOrderItem, vendorData } = calculateOrderPrice({
+      cartItems,
+      foundProducts,
+      user,
+      parentOrder,
+    });
 
-    for (const item of cartItems) {
-      const product = foundProducts.find(
-        (product) => product._id.toString() === item.productId,
-      );
-
-      if (!product) {
-        return res
-          .status(400)
-          .json({ message: `product '${item.productId}' not found` });
-      }
-
-      const shopId = product.user._id;
-      const shopName = product.user.username;
-      const shopEmail = product.user.email;
-      const totalItem = product.price * item.quantity;
-      totalPrice += totalItem;
-
-      if (!groupProduct[shopId]) {
-        groupProduct[shopId] = {
-          shopId,
-          user,
-          parentOrder,
-          subTotalPrice: 0,
-          orderItems: [],
-        };
-
-        vendorEmailData[shopId] = {
-          shopEmail,
-          shopName,
-          orderItems: [],
-          subTotalPrice: 0,
-        };
-      }
-
-      groupProduct[shopId].subTotalPrice += totalItem;
-      groupProduct[shopId].orderItems.push({
-        product: product._id,
-        name: product.name,
-        price: product.price,
-        quantity: item.quantity,
-      });
-
-      vendorEmailData[shopId].subTotalPrice += totalItem;
-      vendorEmailData[shopId].orderItems.push({
-        name: product.name,
-        price: product.price,
-        quantity: item.quantity,
-      });
-    }
-
-    const finalOrderItem = Object.values(groupProduct);
-    const vendorData = Object.values(vendorEmailData);
     // create subOrder
     const subOrder = await SubOrder.create(finalOrderItem);
 
@@ -113,10 +68,10 @@ const createOrder = async (req, res) => {
     );
     res.status(200).json(subOrder);
   } catch (err) {
-    console.error(err);
-    res
-      .status(500)
-      .json({ message: "Create order failed", error: err.message });
+    if (err instanceof CartError) {
+      return res.status(err.status).json({ message: err.message });
+    }
+    next(err);
   }
 };
 
