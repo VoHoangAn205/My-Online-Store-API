@@ -15,6 +15,16 @@ const orderSchema = new Schema(
       },
     ],
     totalPrice: Number,
+    isPostProcessed: { type: Boolean },
+    paymentStatus: {
+      type: String,
+      enum: ["pending", "paid", "failed", "cancelled"],
+      default: "pending",
+    },
+    idempotencyKey: { type: String, required: true, unique: true },
+    stripeSessionId: { type: String, index: true },
+    stripePaymentIntentId: { type: String },
+    paidAt: { type: Date },
   },
   { timestamps: true },
 );
@@ -54,13 +64,22 @@ const subOrderSchema = new Schema(
       default: "pending",
       enum: ["pending", "processing", "shipped", "delivered", "cancelled"],
     },
+    payoutStatus: {
+      type: String,
+      default: "held",
+      enum: ["held", "processing", "released", "refunded", "disputed"],
+    },
+    stripeTransferId: { type: String },
+    deliveredAt: { type: Date },
+    releasedAt: { type: Date },
     subTotalPrice: { type: Number, required: true },
   },
   { timestamps: true },
 );
 
+subOrderSchema.index({ shopId: 1, subStatus: 1 });
+orderSchema.index({ paymentStatus: 1, createAt: 1 });
 const Order = mongoose.model("Order", orderSchema);
 const SubOrder = mongoose.model("SubOrder", subOrderSchema);
 
-subOrderSchema.index({ shopId: 1, subStatus: 1 });
 module.exports = { Order, SubOrder };

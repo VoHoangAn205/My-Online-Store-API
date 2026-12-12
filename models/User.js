@@ -29,6 +29,8 @@ const userSchema = new Schema(
       type: Boolean,
       default: false,
     },
+    stripeAccountId: { type: String, index: true },
+    stripeOnboardingComplete: { type: Boolean, default: false },
     refreshToken: String,
   },
   { timestamps: true },

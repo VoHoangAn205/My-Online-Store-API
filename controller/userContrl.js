@@ -1,6 +1,7 @@
 const { sendEmail } = require("../helper/sendEmail");
 const User = require("../models/User");
 const vendorRequestEmail = require("../helper/vendorRequestEmail");
+const stripe = require("../config/stripeConfig");
 
 const getUserInfo = async (req, res) => {
   try {
@@ -70,4 +71,33 @@ const upgradeToVendor = async (req, res) => {
   }
 };
 
-module.exports = { getUserInfo, upgradeToVendor };
+const connectStripeAccount = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.userId);
+    let accountId = user?.stripeAccountId;
+
+    if (!accountId) {
+      const account = await stripe.accounts.create({
+        type: "express",
+        country: "US",
+        email: user.email,
+        capabilities: { transfers: { requested: true } },
+      });
+      ((accountId = account.id), (user.stripeAccountId = accountId));
+      await user.save();
+    }
+
+    const accountLink = await stripe.accountLinks.create({
+      account: accountId,
+      refresh_url: `${process.env.CLIENT_URL}/account/stripe/refresh`,
+      return_url: `${process.env.CLIENT_URL}/account/stripe/return`,
+      type: "account_onboarding",
+    });
+
+    return res.status(200).json({ url: accountLink.url });
+  } catch (err) {
+    next(err);
+  }
+};
+
+module.exports = { getUserInfo, upgradeToVendor, connectStripeAccount };

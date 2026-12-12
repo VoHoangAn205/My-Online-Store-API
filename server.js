@@ -25,6 +25,7 @@ const cartRoute = require("./routes/api/cart");
 const orderRoute = require("./routes/api/order");
 const uploadRoute = require("./routes/api/upload");
 const galleryRoute = require("./routes/api/gallery");
+const webhookRoute = require("./routes/api/webhook");
 
 const globalApiLimiter = createRateLimiter({
   windowSeconds: 15 * 60,
@@ -57,6 +58,9 @@ app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 
 // built-in middleware for json
+
+app.use("/webhook", webhookRoute);
+
 app.use(express.json());
 
 app.use("/", require("./routes/root"));
