@@ -1,25 +1,42 @@
-const { sendEmail, sendBackgroundOrderEmail } = require("../helper/sendEmail");
-const renderHtmlEmailItem = require("../helper/renderHtmlEmailItem");
 const { Order, SubOrder } = require("../models/Order");
 const Product = require("../models/Product");
-const User = require("../models/User");
 const getSortCriteria = require("../utils/getSortCriteria");
 const ORDERSTATUS_LIST = require("../config/orderStatus_list");
 const { default: toPositiveInt } = require("../helper/toPositiveInt");
 const {
   default: calculateOrderPrice,
 } = require("../utils/calculateOrderPrice");
+const stripe = require("../config/stripeConfig");
+const { default: mongoose } = require("mongoose");
+const crypto = require("crypto");
 
-const createOrder = async (req, res) => {
+const createOrder = async (req, res, next) => {
+  const dbSession = await mongoose.startSession();
+  dbSession.startTransaction();
+
   try {
     const cartItems = req.body.cartItems;
     const user = req.userId;
-    const username = req.user;
-    let totalPrice = 0;
-    // mapping product's id
-    const itemIds = cartItems.map((item) => item.productId);
 
-    const findUser = await User.findById(user).select("email").exec();
+    if (!cartItems || cartItems.length === 0) {
+      await dbSession.abortTransaction();
+      return res.status(400).json({ message: "Cart is empty" });
+    }
+
+    const idempotencyKey =
+      req.headers["idempotency-key"] || crypto.randomUUID();
+
+    const existingOrder = await Order.findOne(idempotencKey);
+
+    if (existingOrder && existingOrder.stripeSessionId) {
+      await dbSession.abortTransaction();
+      const existingSession = await stripe.checkout.sessions.retrieve(
+        existingOrder.stripeSessionId,
+      );
+      return res.status(200).json({ checkoutUrl: existingSession });
+    }
+
+    const itemIds = cartItems.map((item) => item.productId);
 
     const foundProducts = await Product.find({
       _id: { $in: itemIds },
@@ -30,15 +47,18 @@ const createOrder = async (req, res) => {
       .exec();
 
     if (foundProducts.length !== itemIds.length) {
+      await dbSession.abortTransaction();
       return res
         .status(400)
         .json({ message: "Cannot find products or some product are missing" });
     }
 
     // create parent order
-    const parentOrder = await Order.create({ user });
+    const [parentOrder] = await Order.create([{ user, idempotencyKey }], {
+      session: dbSession,
+    });
 
-    const { finalOrderItem, vendorData } = calculateOrderPrice({
+    const { finalOrderItem, totalPrice } = calculateOrderPrice({
       cartItems,
       foundProducts,
       user,
@@ -46,32 +66,65 @@ const createOrder = async (req, res) => {
     });
 
     // create subOrder
-    const subOrder = await SubOrder.create(finalOrderItem);
+    const subOrders = await SubOrder.create(finalOrderItem, {
+      session: dbSession,
+    });
+    const subOrderIds = subOrders.map((sub) => sub._id);
 
-    const subOrderIds = subOrder.map((sub) => sub._id);
+    const productMap = new Map(foundProducts.map((p) => [p._id.toString(), p]));
+    const stripeLineItems = cartItems.map((item) => {
+      const product = productMap.get(item.productId);
+
+      return {
+        price_data: {
+          currency: "usd",
+          product_data: { name: product.name },
+          unit_amount: Math.round(product.price * 100),
+        },
+        quantity: item.quantity,
+      };
+    });
+
+    const stripeSession = await stripe.checkout.sessions.create(
+      {
+        metadata: { orderId: parentOrder._id.toString() },
+        mode: "payment",
+        line_items: stripeLineItems,
+        payment_intent_data: {
+          transfer_group: parentOrder_id.toString(),
+        },
+        success_url: `${process.env.CLIENT_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${process.env.CLIENT_URL}/checkout/cancel`,
+      },
+      {
+        idempotencyKey: `stripe-session-${idempotencyKey}`,
+      },
+    );
+
     // update parent order
-    const result = await Order.findByIdAndUpdate(
+    await Order.findByIdAndUpdate(
       parentOrder._id,
       {
         totalPrice,
+        stripeSessionId: stripeSession.id,
         $push: { subOrders: { $each: subOrderIds } },
       },
-      { returnDocument: "after" },
+      { session: dbSession },
     );
 
-    sendBackgroundOrderEmail(
-      username,
-      findUser.email,
-      totalPrice,
-      finalOrderItem,
-      vendorData,
-    );
-    res.status(200).json(subOrder);
+    await dbSession.commitTransaction();
+
+    res
+      .status(200)
+      .json({ checkoutUrl: stripeSession.url, orderId: parentOrder._id });
   } catch (err) {
+    await dbSession.abortTransaction();
     if (err instanceof CartError) {
       return res.status(err.status).json({ message: err.message });
     }
     next(err);
+  } finally {
+    dbSession.endSession();
   }
 };
 

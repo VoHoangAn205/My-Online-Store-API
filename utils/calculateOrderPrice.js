@@ -12,7 +12,6 @@ const calculateOrderPrice = ({
   parentOrder,
 }) => {
   let groupProduct = {};
-  let vendorEmailData = {};
   let totalPrice = 0;
 
   const productsById = new Map(foundProducts.map((p) => [p._id.toString(), p]));
@@ -28,8 +27,6 @@ const calculateOrderPrice = ({
     }
 
     const shopId = product.user._id.toString();
-    const shopName = product.user.username;
-    const shopEmail = product.user.email;
     const totalItem = product.price * item.quantity;
 
     groupProduct[shopId] ??= {
@@ -40,13 +37,6 @@ const calculateOrderPrice = ({
       orderItems: [],
     };
 
-    vendorEmailData[shopId] ??= {
-      shopEmail,
-      shopName,
-      orderItems: [],
-      subTotalPrice: 0,
-    };
-
     groupProduct[shopId].subTotalPrice += totalItem;
     groupProduct[shopId].orderItems.push({
       product: product._id,
@@ -55,18 +45,10 @@ const calculateOrderPrice = ({
       quantity: item.quantity,
     });
 
-    vendorEmailData[shopId].subTotalPrice += totalItem;
-    vendorEmailData[shopId].orderItems.push({
-      name: product.name,
-      price: product.price,
-      quantity: item.quantity,
-    });
-
     totalPrice += totalItem;
   }
   const finalOrderItem = Object.values(groupProduct);
-  const vendorData = Object.values(vendorEmailData);
-  return { finalOrderItem, vendorData };
+  return { finalOrderItem, totalPrice };
 };
 
 export default calculateOrderPrice;
