@@ -5,13 +5,12 @@ const { createOrder } = require("../../validations/orderValidate");
 const orderContrl = require("../../controller/orderContrl");
 const ROLES_LIST = require("../../config/roles_list");
 const verifyRole = require("../../middleware/verifyRole");
-const { Order } = require("../../models/Order");
 
 router.post("/", validateBody(createOrder), orderContrl.createOrder);
 
 router.get("/getAllParents", orderContrl.getAllParentOrder);
 
-router.put("/userUpdateStatus/:id", orderContrl.updateOrderStatusForUser);
+router.put("/userConfirmReceipt/:id", orderContrl.userConfirmReceipt);
 
 router.put("/userCancel/:id", orderContrl.userCancelOrder);
 
@@ -21,11 +20,11 @@ router.put(
   orderContrl.updateOrderStatusForShop,
 );
 
-router.put(
-  "/shopCancel/:id",
-  verifyRole(ROLES_LIST.Salesman, ROLES_LIST.Admin),
-  orderContrl.shopCancelOrder,
-);
+// router.put(
+//   "/shopCancel/:id",
+//   verifyRole(ROLES_LIST.Salesman, ROLES_LIST.Admin),
+//   orderContrl.shopCancelOrder,
+// );
 
 router.get(
   "/getShopOrders",

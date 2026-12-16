@@ -14,4 +14,10 @@ router.post(
   webhookContrl.qstashEndpoint,
 );
 
+router.post(
+  "qstash-release-escrow",
+  express.raw({ type: "application/json" }),
+  webhookContrl.releaseEscrowEndpoint,
+);
+
 module.exports = router;

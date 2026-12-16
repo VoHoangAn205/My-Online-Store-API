@@ -1,7 +1,6 @@
 const { Order, SubOrder } = require("../models/Order");
 const Product = require("../models/Product");
 const getSortCriteria = require("../utils/getSortCriteria");
-const ORDERSTATUS_LIST = require("../config/orderStatus_list");
 const { default: toPositiveInt } = require("../helper/toPositiveInt");
 const {
   default: calculateOrderPrice,
@@ -9,6 +8,7 @@ const {
 const stripe = require("../config/stripeConfig");
 const { default: mongoose } = require("mongoose");
 const crypto = require("crypto");
+const { qstashClient } = require("./webhookContrl");
 
 const createOrder = async (req, res, next) => {
   const dbSession = await mongoose.startSession();
@@ -206,16 +206,13 @@ const updateOrderStatusForShop = async (req, res) => {
         .json({ message: "You have not authorize to perform this action" });
     }
 
-    const currentStatusIndex = ORDERSTATUS_LIST.indexOf(foundOrder.subStatus);
-    const shippedIndex = ORDERSTATUS_LIST.indexOf("shipped");
-
-    if (currentStatusIndex >= shippedIndex) {
+    if (foundOrder.subStatus !== "processing") {
       return res
         .status(400)
         .json({ message: "Unable to update to the next status" });
     }
 
-    foundOrder.subStatus = ORDERSTATUS_LIST[currentStatusIndex + 1];
+    foundOrder.subStatus = "shipped";
 
     const result = await foundOrder.save();
 
@@ -226,77 +223,90 @@ const updateOrderStatusForShop = async (req, res) => {
   }
 };
 
-const updateOrderStatusForUser = async (req, res) => {
+const userConfirmReceipt = async (req, res) => {
   try {
     const userId = req.userId;
     const subOrderId = req.params.id;
 
-    const foundOrder = await SubOrder.findById(subOrderId).exec();
-
-    if (!foundOrder)
-      return res.status(404).json({ message: "This order is not exist" });
-    // Authorization check
-    if (foundOrder.user.toString() !== userId)
-      return res
-        .status(403)
-        .json({ message: "You have not authorize to perform this action" });
-
-    const currentStatusIndex = ORDERSTATUS_LIST.indexOf(foundOrder.subStatus);
-    const shippedIndex = ORDERSTATUS_LIST.indexOf("shipped");
-
-    if (currentStatusIndex !== shippedIndex)
-      return res
-        .status(400)
-        .json({ message: "Unable to update to the next status" });
-
-    foundOrder.subStatus = ORDERSTATUS_LIST[currentStatusIndex + 1];
-
-    const result = await foundOrder.save();
-
-    res.status(200).json(result);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Get orders failed", error: err.message });
-  }
-};
-
-const shopCancelOrder = async (req, res) => {
-  try {
-    const shopId = req.userId;
-    const orderId = req.params.id;
-
-    const foundOrder = await SubOrder.findById(orderId).exec();
-
-    if (!foundOrder) {
-      return res.status(404).json({ message: "This order is not exist" });
+    if (!mongoose.isValidObjectId(subOrderId)) {
+      return res.status(400).json({ message: "Invalid order ID" });
     }
 
-    if (foundOrder.shopId.toString() !== shopId) {
-      return res
-        .status(403)
-        .json({ message: "You have not authorize to perform this action" });
-    }
+    const subOrder = await SubOrder.findOneAndUpdate(
+      {
+        _id: subOrderId,
+        user: userId,
+        subStatus: { $in: ["processing", "shipped"] },
+        payoutStatus: "held",
+      },
+      {
+        $set: {
+          subStatus: "delivered",
+          payoutStatus: "processing",
+          deliveredAt: new Date(),
+        },
+      },
+      { returnDocument: "after" },
+    );
 
-    const currentStatusIndex = ORDERSTATUS_LIST.indexOf(foundOrder.subStatus);
-    const shippedIndex = ORDERSTATUS_LIST.indexOf("shipped");
-    const cancelledIndex = ORDERSTATUS_LIST.indexOf("cancelled");
-
-    if (currentStatusIndex >= shippedIndex) {
+    if (!subOrder) {
       return res.status(400).json({
-        message: "Cannot update status of shipped or cancelled order",
+        message: "This order does not found or has already been disbursed",
       });
     }
 
-    foundOrder.subStatus = ORDERSTATUS_LIST[cancelledIndex];
+    await qstashClient.publishJSON({
+      url: `${process.env.BACKEND_URL}/webhook/qstash-release-escrow`,
+      body: { subOrderId: subOrder._id.toString() },
+      deduplicationId: `release-escrow-${subOrder._id.toString()}`,
+      delay: "3d",
+      retries: 3,
+    });
 
-    const result = await foundOrder.save();
-
-    res.status(200).json(result);
+    res.status(200).json(subOrder);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Get orders failed", error: err.message });
   }
 };
+
+// const shopCancelOrder = async (req, res) => {
+//   try {
+//     const shopId = req.userId;
+//     const orderId = req.params.id;
+
+//     const foundOrder = await SubOrder.findById(orderId).exec();
+
+//     if (!foundOrder) {
+//       return res.status(404).json({ message: "This order is not exist" });
+//     }
+
+//     if (foundOrder.shopId.toString() !== shopId) {
+//       return res
+//         .status(403)
+//         .json({ message: "You have not authorize to perform this action" });
+//     }
+
+//     const currentStatusIndex = ORDERSTATUS_LIST.indexOf(foundOrder.subStatus);
+//     const shippedIndex = ORDERSTATUS_LIST.indexOf("shipped");
+//     const cancelledIndex = ORDERSTATUS_LIST.indexOf("cancelled");
+
+//     if (foundOrder.subStatus !== "shipped") {
+//       return res.status(400).json({
+//         message: "Cannot update status of shipped or cancelled order",
+//       });
+//     }
+
+//     foundOrder.subStatus = "cancelled";
+
+//     const result = await foundOrder.save();
+
+//     res.status(200).json(result);
+//   } catch (err) {
+//     console.error(err);
+//     res.status(500).json({ message: "Get orders failed", error: err.message });
+//   }
+// };
 
 const userCancelOrder = async (req, res) => {
   try {
@@ -314,17 +324,13 @@ const userCancelOrder = async (req, res) => {
         .json({ message: "You have not authorize to perform this action" });
     }
 
-    const currentStatusIndex = ORDERSTATUS_LIST.indexOf(foundOrder.subStatus);
-    const pendingIndex = ORDERSTATUS_LIST.indexOf("pending");
-    const cancelledIndex = ORDERSTATUS_LIST.indexOf("cancelled");
-
-    if (currentStatusIndex > pendingIndex) {
+    if (foundOrder.subStatus !== "pending") {
       return res
         .status(400)
         .json({ message: "This order has been handed over to the carrier" });
     }
 
-    foundOrder.subStatus = ORDERSTATUS_LIST[cancelledIndex];
+    foundOrder.subStatus = "cancelled";
 
     const result = await foundOrder.save();
 
@@ -340,7 +346,7 @@ module.exports = {
   getAllParentOrder,
   getSubOrder,
   updateOrderStatusForShop,
-  updateOrderStatusForUser,
+  userConfirmReceipt,
   shopCancelOrder,
   userCancelOrder,
 };

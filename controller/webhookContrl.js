@@ -4,6 +4,7 @@ const { Order, SubOrder } = require("./../models/Order");
 const { sendBackgroundOrderEmail } = require("../helper/sendEmail");
 
 const qstashClient = new Client({ token: process.env.QSTASH_TOKEN });
+const PLATFORM_FEE_PERCENT = 0.1;
 
 const receiver = new Receiver({
   currentSigningKey: process.env.QSTASH_CURRENT_SIGNING_KEY,
@@ -111,7 +112,10 @@ const qstashEndpoint = async (req, res) => {
 
     const subOrder = await SubOrder.find({
       _id: { $in: order.subOrders },
-    }).populate("shopId", "username email");
+    }).populate(
+      "shopId",
+      "username email stripeAccountId stripeOnboardingComplete",
+    );
 
     const { username, email } = order.user;
 
@@ -131,4 +135,72 @@ const qstashEndpoint = async (req, res) => {
   }
 };
 
-module.exports = { stripeEndpoint, qstashEndpoint };
+const releaseEscrowEndpoint = async (req, res) => {
+  const signature = req.headers["upstash-signature"];
+  const rawBody = req.body.toString();
+
+  const isValid = await receiver
+    .verify({ signature, body: rawBody })
+    .catch(() => false);
+
+  if (!isValid) res.status(401).json({ message: "Invalid Qstash signature" });
+
+  try {
+    const subOrderId = JSON.parse(rawBody).subOrderId;
+    const subOrder = await SubOrder.findById(subOrderId).populate(
+      "shopId",
+      "username email stripeAccountId",
+    );
+
+    if (
+      !subOrder ||
+      subOrder.stripeTransferId ||
+      subOrder.payoutStatus === "released"
+    ) {
+      return res.status(200).json({ skipped: true });
+    }
+
+    if (!subOrder.shopId?.stripeAccountId) {
+      console.error(
+        `Vendor ${subOrder._id.toString()} hasn't been connected to Stripe yet`,
+      );
+      return res.status(401).json({ message: "Missing vendor Stripe account" });
+    }
+
+    const subTotalCents = subOrder.subTotalPrice * 100;
+    const vendorAmountCents = subTotalCents * PLATFORM_FEE_PERCENT;
+
+    const transfer = await stripe.transfers.create(
+      {
+        amount: vendorAmountCents,
+        currency: "usd",
+        destination: subOrder.shopId.stripeAccountId,
+        transfer_group: subOrder.parentOrder._id.toString(),
+        metadata: {
+          orderId: subOrder.parentOrder._id.toString(),
+          subOrderId: subOrder._id.toString(),
+        },
+      },
+      {
+        idempotencyKey: `escrow-released-${subOrder._id.toString()}`,
+      },
+    );
+
+    subOrder.stripeTransferId = transfer.id;
+    subOrder.payoutStatus = "released";
+    subOrder.releasedAt = new Date();
+    await subOrder.save();
+
+    return res.status(200).json({ transferId: transfer.id });
+  } catch (err) {
+    console.error(err.message);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+};
+
+module.exports = {
+  stripeEndpoint,
+  qstashEndpoint,
+  releaseEscrowEndpoint,
+  qstashClient,
+};
