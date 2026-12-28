@@ -51,4 +51,4 @@ const calculateOrderPrice = ({
   return { finalOrderItem, totalPrice };
 };
 
-export default calculateOrderPrice;
+module.exports = { calculateOrderPrice, CartError };

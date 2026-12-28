@@ -4,4 +4,4 @@ const toPositiveInt = (value, fallback, max = Infinity) => {
   return Math.min(n, max);
 };
 
-export default toPositiveInt;
+module.exports = toPositiveInt;
