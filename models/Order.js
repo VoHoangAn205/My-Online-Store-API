@@ -15,7 +15,7 @@ const orderSchema = new Schema(
       },
     ],
     totalPrice: Number,
-    isPostProcessed: { type: Boolean },
+    qstashPublished: { type: Boolean },
     paymentStatus: {
       type: String,
       enum: ["pending", "paid", "failed", "cancelled"],
@@ -25,6 +25,7 @@ const orderSchema = new Schema(
     stripeSessionId: { type: String, index: true },
     stripePaymentIntentId: { type: String },
     paidAt: { type: Date },
+    postProcessedAt: { type: Date },
   },
   { timestamps: true },
 );

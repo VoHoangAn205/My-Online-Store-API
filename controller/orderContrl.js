@@ -1,9 +1,10 @@
 const { Order, SubOrder } = require("../models/Order");
 const Product = require("../models/Product");
 const getSortCriteria = require("../utils/getSortCriteria");
-const { default: toPositiveInt } = require("../helper/toPositiveInt");
+const { toPositiveInt } = require("../helper/toPositiveInt");
 const {
-  default: calculateOrderPrice,
+  calculateOrderPrice,
+  CartError,
 } = require("../utils/calculateOrderPrice");
 const stripe = require("../config/stripeConfig");
 const { default: mongoose } = require("mongoose");
@@ -26,7 +27,7 @@ const createOrder = async (req, res, next) => {
     const idempotencyKey =
       req.headers["idempotency-key"] || crypto.randomUUID();
 
-    const existingOrder = await Order.findOne(idempotencKey);
+    const existingOrder = await Order.findOne({ idempotencyKey });
 
     if (existingOrder && existingOrder.stripeSessionId) {
       await dbSession.abortTransaction();
@@ -91,7 +92,7 @@ const createOrder = async (req, res, next) => {
         mode: "payment",
         line_items: stripeLineItems,
         payment_intent_data: {
-          transfer_group: parentOrder_id.toString(),
+          transfer_group: parentOrder._id.toString(),
         },
         success_url: `${process.env.CLIENT_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${process.env.CLIENT_URL}/checkout/cancel`,
@@ -347,6 +348,5 @@ module.exports = {
   getSubOrder,
   updateOrderStatusForShop,
   userConfirmReceipt,
-  shopCancelOrder,
   userCancelOrder,
 };
