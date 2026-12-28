@@ -1,12 +1,10 @@
-const { MongoMemoryReplSet } = require("mongodb-memory-server");
+require("dotenv").config({ path: ".env.test" });
 const { default: mongoose } = require("mongoose");
 
-let replSet;
+const TEST_MONGO_URI = process.env.TEST_MONGO_URI;
 
 const connectTestDb = async () => {
-  replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-  const url = replSet.getUri();
-  await mongoose.connect(url);
+  await mongoose.connect(TEST_MONGO_URI);
 };
 
 const clearTestDb = async () => {
@@ -19,7 +17,6 @@ const clearTestDb = async () => {
 const closeTestDb = async () => {
   await mongoose.connection.dropDatabase();
   await mongoose.connection.close();
-  await replSet.stop();
 };
 
 module.exports = { connectTestDb, clearTestDb, closeTestDb };

@@ -15,7 +15,7 @@ const stripeEndpoint = async (req, res) => {
   let event;
 
   try {
-    event = stripe.webhooks.constructEvent(
+    event = await stripe.webhooks.constructEvent(
       req.body,
       req.headers["stripe-signature"],
       process.env.STRIPE_WEBHOOK_SECRET,
@@ -33,29 +33,42 @@ const stripeEndpoint = async (req, res) => {
       event.type === "checkout.session.async_payment_succeeded"
     ) {
       if (session.payment_status === "paid") {
-        const order = await Order.findOneAndUpdate(
+        const claimedOrder = await Order.findOneAndUpdate(
           {
             _id: orderId,
             paymentStatus: { $in: ["pending", "paid"] },
-            isPostProcessed: { $ne: true },
+            qstashPublished: { $ne: true },
           },
           {
             $set: {
               paymentStatus: "paid",
               stripePaymentIntentId: session.payment_intent,
+              qstashPublished: true,
             },
             $min: { paidAt: new Date() },
           },
           { returnDocument: "after" },
         );
 
-        if (order) {
-          await qstashClient.publishJSON({
-            url: `${process.env.BACKEND_URL}/webhook/qstash-process-order`,
-            body: { orderId: order._id.toString() },
-            deduplicationId: `order-paid-${order._id.toString()}`,
-            retries: 3,
-          });
+        if (claimedOrder) {
+          try {
+            await qstashClient.publishJSON({
+              url: `${process.env.BACKEND_URL}/webhook/qstash-process-order`,
+              body: { orderId: claimedOrder._id.toString() },
+              deduplicationId: `order-paid-${claimedOrder._id.toString()}`,
+              retries: 3,
+            });
+          } catch (publishErr) {
+            //rollback
+            await Order.updateOne(
+              {
+                _id: claimedOrder._id,
+                stripePaymentIntentId: session.payment_intent,
+              },
+              { $unset: { qstashPublished: "" } },
+            );
+            throw publishErr;
+          }
         }
       }
     }
@@ -101,7 +114,7 @@ const qstashEndpoint = async (req, res) => {
       console.error(`Order ${orderId} not found`);
       return res.status(200).json({ skipped: true });
     }
-    if (order.isPostProcessed) {
+    if (order.postProcessedAt) {
       return res.status(200).json({ skipped: true });
     }
 
@@ -126,7 +139,9 @@ const qstashEndpoint = async (req, res) => {
       vendorData: subOrder,
     });
 
-    await Order.findByIdAndUpdate(orderId, { $set: { isPostProcessed: true } });
+    await Order.findByIdAndUpdate(orderId, {
+      $set: { postProcessedAt: new Date() },
+    });
 
     return res.status(200).json({ success: true });
   } catch (err) {
@@ -143,7 +158,8 @@ const releaseEscrowEndpoint = async (req, res) => {
     .verify({ signature, body: rawBody })
     .catch(() => false);
 
-  if (!isValid) res.status(401).json({ message: "Invalid Qstash signature" });
+  if (!isValid)
+    return res.status(401).json({ message: "Invalid Qstash signature" });
 
   try {
     const subOrderId = JSON.parse(rawBody).subOrderId;
@@ -164,20 +180,22 @@ const releaseEscrowEndpoint = async (req, res) => {
       console.error(
         `Vendor ${subOrder._id.toString()} hasn't been connected to Stripe yet`,
       );
-      return res.status(401).json({ message: "Missing vendor Stripe account" });
+      return res.status(422).json({ message: "Missing vendor Stripe account" });
     }
 
-    const subTotalCents = subOrder.subTotalPrice * 100;
-    const vendorAmountCents = subTotalCents * PLATFORM_FEE_PERCENT;
+    const subTotalCents = Math.round(subOrder.subTotalPrice * 100);
+    const vendorAmountCents = Math.round(
+      subTotalCents * (1 - PLATFORM_FEE_PERCENT),
+    );
 
     const transfer = await stripe.transfers.create(
       {
         amount: vendorAmountCents,
         currency: "usd",
         destination: subOrder.shopId.stripeAccountId,
-        transfer_group: subOrder.parentOrder._id.toString(),
+        transfer_group: subOrder.parentOrder.toString(),
         metadata: {
-          orderId: subOrder.parentOrder._id.toString(),
+          orderId: subOrder.parentOrder.toString(),
           subOrderId: subOrder._id.toString(),
         },
       },
