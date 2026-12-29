@@ -93,4 +93,119 @@ describe("State 2: Test Stripe webhook and dublication", () => {
 
     expect(mockPublishJSON).toHaveBeenCalledTimes(1);
   });
+
+  it("Stripe's signature invalid not set payment_status and not call Qstash", async () => {
+    const order = await Order.create({
+      user: new mongoose.Types.ObjectId(),
+      totalPrice: 100,
+      paymentStatus: "pending",
+      idempotencyKey: "test-key-webhook-01",
+    });
+
+    mockConstructEvent.mockImplementationOnce(() => {
+      throw new Error("No signatures found matching the expected signature");
+    });
+
+    const res = await request(app)
+      .post("/webhook/stripe")
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", "invalid_signature")
+      .send(Buffer.from(JSON.stringify({ id: "evt_1" })));
+
+    expect(res.statusCode).toBe(400);
+
+    const statusIsNotUpdate = await Order.findById(order._id.toString());
+
+    expect(statusIsNotUpdate.paymentStatus).toBe("pending");
+    expect(mockPublishJSON).not.toHaveBeenCalled();
+  });
+
+  it("Stripe's session expỉred and update Order's payment_status to 'cancelled'", async () => {
+    const order = await Order.create({
+      user: new mongoose.Types.ObjectId(),
+      totalPrice: 100,
+      paymentStatus: "pending",
+      idempotencyKey: "test-key-webhook-01",
+    });
+
+    mockConstructEvent.mockReturnValueOnce({
+      type: "checkout.session.expired",
+      data: {
+        object: {
+          payment_status: "unpaid",
+          payment_intent: "pi_test_8888",
+          metadata: { orderId: order._id.toString() },
+        },
+      },
+    });
+
+    const res = await request(app)
+      .post("/webhook/stripe")
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", "valid_signature")
+      .send(Buffer.from(JSON.stringify({ id: "evt_1" })));
+
+    expect(res.statusCode).toBe(200);
+
+    const updatedStatus = await Order.findById(order._id.toString());
+
+    expect(updatedStatus.paymentStatus).toBe("cancelled");
+    expect(mockPublishJSON).not.toHaveBeenCalled();
+  });
+
+  it("rolls back qstashPublished on QStash failure (500) and publishes on Stripe retry", async () => {
+    const order = await Order.create({
+      user: new mongoose.Types.ObjectId(),
+      totalPrice: 100,
+      paymentStatus: "pending",
+      idempotencyKey: "test-key-webhook-01",
+    });
+
+    const stripeEvent = {
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          payment_status: "paid",
+          payment_intent: "pi_test_rollback_01",
+          metadata: { orderId: order._id.toString() },
+        },
+      },
+    };
+
+    mockConstructEvent
+      .mockReturnValueOnce(stripeEvent)
+      .mockReturnValueOnce(stripeEvent);
+
+    mockPublishJSON
+      .mockRejectedValueOnce(new Error("QStash temporary 503"))
+      .mockResolvedValueOnce({ messageId: "msg_retry_ok" });
+
+    // first try. Qstash failed -> rollback $unset QstashPublished -> return 500
+    const res1 = await request(app)
+      .post("/webhook/stripe")
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", "valid_signature")
+      .send(Buffer.from(JSON.stringify({ id: "evt_1" })));
+
+    expect(res1.statusCode).toBe(500);
+
+    const afterFailed = await Order.findById(order._id.toString());
+    expect(afterFailed.paymentStatus).toBe("paid");
+    expect(afterFailed.qstashPublished).not.toBe(true);
+
+    // second try. Qstash success -> claimed -> publish successful -> return 200
+    const res2 = await request(app)
+      .post("/webhook/stripe")
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", "valid_signature")
+      .send(Buffer.from(JSON.stringify({ id: "evt_retry_1" })));
+
+    expect(res2.statusCode).toBe(200);
+
+    const afterSuccessed = await Order.findById(order._id);
+
+    expect(afterSuccessed.paymentStatus).toBe("paid");
+    expect(afterSuccessed.qstashPublished).toBe(true);
+    expect(mockPublishJSON).toHaveBeenCalledTimes(2);
+  });
 });
