@@ -1,7 +1,3 @@
-process.env.STRIPE_SECRET_KEY = "sk_test_fake_key_for_testing";
-process.env.RESEND_API_KEY = "rk_test_fake_key_for_testing";
-process.env.QSTASH_TOKEN = "qk_test_fake_key_for_testing";
-process.env.CLIENT_URL = "http://localhost:3000";
 const { default: mongoose } = require("mongoose");
 const request = require("supertest");
 const {

@@ -1,4 +1,3 @@
-require("dotenv").config({ path: ".env.test" });
 const { default: mongoose } = require("mongoose");
 
 const TEST_MONGO_URI = process.env.TEST_MONGO_URI;
